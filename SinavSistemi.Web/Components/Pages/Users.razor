@@ -1,0 +1,195 @@
+@page "/users"
+@attribute [Authorize(Roles = "admin")]
+@rendermode InteractiveServer
+@using System.Security.Claims
+@using Microsoft.EntityFrameworkCore
+@using SinavSistemi.Web.Auth
+@using SinavSistemi.Web.Data
+@using SinavSistemi.Web.Models
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject IJSRuntime JS
+
+<PageTitle>Kullanıcılar</PageTitle>
+
+<h1 class="mb-3">Kullanıcı Yönetimi</h1>
+
+<AuthorizeView Context="auth">
+    <div class="d-flex gap-2 mb-3 align-items-center">
+        <button class="btn btn-primary" @onclick="StartNew">+ Yeni Kullanıcı</button>
+        <span class="text-muted ms-auto">Toplam: @users.Count</span>
+    </div>
+
+    @if (showForm)
+    {
+        <div class="card mb-3">
+            <div class="card-body">
+                <h5>Yeni Kullanıcı</h5>
+                <div class="row g-2">
+                    <div class="col-md-3">
+                        <label class="form-label">Kullanıcı Adı</label>
+                        <input class="form-control" @bind="form.Username" />
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label">Şifre (min 8)</label>
+                        <input type="password" class="form-control" @bind="form.Password" />
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label">Rol</label>
+                        <select class="form-select" @bind="form.Role">
+                            <option value="admin">admin</option>
+                            <option value="dept_editor">dept_editor</option>
+                            <option value="viewer">viewer</option>
+                        </select>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label">Bölüm (dept_editor için)</label>
+                        <input class="form-control" placeholder="örn: CMPE" @bind="form.Dept"
+                               disabled="@(form.Role != "dept_editor")" />
+                    </div>
+                </div>
+                @if (!string.IsNullOrEmpty(error))
+                {
+                    <div class="alert alert-danger mt-2 mb-0 py-2">@error</div>
+                }
+                <div class="d-flex gap-2 mt-3">
+                    <button class="btn btn-success" @onclick="Save" disabled="@saving">
+                        @(saving ? "Kaydediliyor..." : "Kaydet")
+                    </button>
+                    <button class="btn btn-secondary" @onclick="() => showForm = false">İptal</button>
+                </div>
+            </div>
+        </div>
+    }
+
+    @if (loading)
+    {
+        <p>Yükleniyor...</p>
+    }
+    else
+    {
+        <table class="table table-striped table-hover align-middle">
+            <thead>
+                <tr>
+                    <th>Kullanıcı Adı</th>
+                    <th>Rol</th>
+                    <th>Bölüm</th>
+                    <th>Oluşturulma</th>
+                    <th style="width: 100px;"></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var u in users)
+                {
+                    <tr>
+                        <td><strong>@u.Username</strong> @if (u.Id == CurrentUserId(auth.User)) { <span class="badge bg-secondary">siz</span> }</td>
+                        <td><span class="badge bg-info text-dark">@u.Role</span></td>
+                        <td>@(u.Dept ?? "—")</td>
+                        <td><small>@u.CreatedAt.ToString("dd.MM.yyyy HH:mm")</small></td>
+                        <td class="text-end">
+                            @if (u.Id != CurrentUserId(auth.User))
+                            {
+                                <button class="btn btn-sm btn-outline-danger" @onclick="() => Delete(u)">Sil</button>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+</AuthorizeView>
+
+@code {
+    private List<User> users = new();
+    private bool loading = true;
+    private bool showForm;
+    private bool saving;
+    private string? error;
+    private UserForm form = new();
+
+    private static int? CurrentUserId(ClaimsPrincipal user) =>
+        int.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : null;
+
+    protected override async Task OnInitializedAsync() => await Load();
+
+    private async Task Load()
+    {
+        loading = true;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        users = await db.Users.OrderBy(u => u.Username).ToListAsync();
+        loading = false;
+    }
+
+    private void StartNew()
+    {
+        form = new UserForm();
+        error = null;
+        showForm = true;
+    }
+
+    private async Task Save()
+    {
+        error = null;
+        var username = (form.Username ?? "").Trim();
+        var password = form.Password ?? "";
+
+        if (string.IsNullOrEmpty(username)) { error = "Kullanıcı adı zorunlu."; return; }
+        if (password.Length < 8) { error = "Şifre en az 8 karakter olmalı."; return; }
+        if (form.Role is not ("admin" or "dept_editor" or "viewer")) { error = "Geçersiz rol."; return; }
+
+        var dept = form.Role == "dept_editor" ? (form.Dept ?? "").Trim().ToUpperInvariant() : null;
+        if (form.Role == "dept_editor" && string.IsNullOrEmpty(dept))
+        {
+            error = "dept_editor rolü için bölüm zorunlu (örn: CMPE).";
+            return;
+        }
+
+        saving = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            if (await db.Users.AnyAsync(u => u.Username == username))
+            {
+                error = $"'{username}' kullanıcı adı zaten alınmış.";
+                saving = false;
+                return;
+            }
+
+            db.Users.Add(new User
+            {
+                Username = username,
+                Password = AuthService.HashPassword(password),
+                Role = form.Role,
+                Dept = dept,
+            });
+            await db.SaveChangesAsync();
+            showForm = false;
+            await Load();
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private async Task Delete(User u)
+    {
+        var ok = await JS.InvokeAsync<bool>("confirm", $"'{u.Username}' kullanıcısını silmek istediğinize emin misiniz?");
+        if (!ok) return;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var existing = await db.Users.FirstOrDefaultAsync(x => x.Id == u.Id);
+        if (existing is not null)
+        {
+            db.Users.Remove(existing);
+            await db.SaveChangesAsync();
+        }
+        await Load();
+    }
+
+    private class UserForm
+    {
+        public string Username { get; set; } = "";
+        public string Password { get; set; } = "";
+        public string Role { get; set; } = "viewer";
+        public string Dept { get; set; } = "";
+    }
+}

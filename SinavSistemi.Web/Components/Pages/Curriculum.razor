@@ -1,0 +1,132 @@
+@page "/curriculum"
+@rendermode InteractiveServer
+@using Microsoft.EntityFrameworkCore
+@using SinavSistemi.Web.Auth
+@using SinavSistemi.Web.Data
+@using SinavSistemi.Web.Models
+@inject IDbContextFactory<AppDbContext> DbFactory
+
+<PageTitle>Müfredat</PageTitle>
+
+<h1 class="mb-3">Müfredat (Yarıyıl Atama)</h1>
+<p class="text-muted">Her dersin müfredattaki yarıyılı. Yarıyıl, sınav çakışma analizinde alt/üst dönem tespiti için kullanılır.</p>
+
+<AuthorizeView Context="auth">
+    <div class="d-flex gap-2 mb-3 align-items-center">
+        <input class="form-control" style="max-width: 280px;" placeholder="Kod / ad ile ara..."
+               @bind="search" @bind:event="oninput" />
+        <span class="text-muted ms-auto">Atanmış: @assignedCount / @courses.Count</span>
+    </div>
+
+    @if (loading)
+    {
+        <p>Yükleniyor...</p>
+    }
+    else
+    {
+        <table class="table table-striped align-middle">
+            <thead>
+                <tr>
+                    <th>Kod</th>
+                    <th>Ad</th>
+                    <th style="width: 160px;">Yarıyıl</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var c in Filtered)
+                {
+                    var canEdit = DeptUtil.CanEditCourseByDept(auth.User, c.Code);
+                    <tr>
+                        <td><strong>@c.Code</strong></td>
+                        <td>@c.Name</td>
+                        <td>
+                            <select class="form-select form-select-sm" disabled="@(!canEdit)"
+                                    value="@(semesters.TryGetValue(c.Id, out var sv) ? sv.ToString() : "")"
+                                    @onchange="(e) => OnSemesterChange(c.Id, e.Value?.ToString())">
+                                <option value="">—</option>
+                                @for (int s = 1; s <= 12; s++)
+                                {
+                                    <option value="@s">@s. Yarıyıl</option>
+                                }
+                            </select>
+                        </td>
+                    </tr>
+                }
+                @if (!Filtered.Any())
+                {
+                    <tr><td colspan="3" class="text-center text-muted py-3">Ders yok.</td></tr>
+                }
+            </tbody>
+        </table>
+        @if (!string.IsNullOrEmpty(flash))
+        {
+            <div class="toast-flash">@flash</div>
+        }
+    }
+</AuthorizeView>
+
+<style>
+    .toast-flash {
+        position: fixed; bottom: 1rem; right: 1rem;
+        background: #065F46; color: white; padding: .5rem 1rem; border-radius: 6px;
+        box-shadow: 0 2px 8px rgba(0,0,0,.2);
+    }
+</style>
+
+@code {
+    private List<Course> courses = new();
+    private Dictionary<string, int> semesters = new();
+    private bool loading = true;
+    private string search = "";
+    private string? flash;
+
+    private int assignedCount => semesters.Count;
+
+    private IEnumerable<Course> Filtered =>
+        string.IsNullOrWhiteSpace(search)
+            ? courses
+            : courses.Where(c => c.Code.Contains(search, StringComparison.OrdinalIgnoreCase)
+                              || c.Name.Contains(search, StringComparison.OrdinalIgnoreCase));
+
+    protected override async Task OnInitializedAsync() => await Load();
+
+    private async Task Load()
+    {
+        loading = true;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        courses = await db.Courses.OrderBy(c => c.Code).ToListAsync();
+        semesters = await db.Curricula.ToDictionaryAsync(c => c.CourseId, c => c.Semester);
+        loading = false;
+    }
+
+    private async Task OnSemesterChange(string courseId, string? value)
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var existing = await db.Curricula.FirstOrDefaultAsync(c => c.CourseId == courseId);
+
+        if (string.IsNullOrEmpty(value))
+        {
+            // Yarıyıl temizle
+            if (existing is not null) db.Curricula.Remove(existing);
+            semesters.Remove(courseId);
+        }
+        else if (int.TryParse(value, out var sem) && sem is >= 1 and <= 12)
+        {
+            if (existing is null) db.Curricula.Add(new Models.Curriculum { CourseId = courseId, Semester = sem });
+            else existing.Semester = sem;
+            semesters[courseId] = sem;
+        }
+
+        await db.SaveChangesAsync();
+        flash = "Kaydedildi";
+        StateHasChanged();
+        _ = ClearFlash();
+    }
+
+    private async Task ClearFlash()
+    {
+        await Task.Delay(1500);
+        flash = null;
+        await InvokeAsync(StateHasChanged);
+    }
+}

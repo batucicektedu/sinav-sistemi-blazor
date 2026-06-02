@@ -1,0 +1,111 @@
+@page "/import"
+@attribute [Authorize(Roles = "admin")]
+@rendermode InteractiveServer
+@using Microsoft.AspNetCore.Components.Forms
+@using SinavSistemi.Web.Services
+@inject ExcelImportService Importer
+
+<PageTitle>Excel Yukleme</PageTitle>
+
+<h1 class="mb-3">Excel Yukleme</h1>
+<p class="text-muted">Sadece admin yetkilisi. .xlsx, .xls veya .csv dosyalari kabul edilir (max 10 MB).</p>
+
+<div class="row g-3">
+    @foreach (var cat in categories)
+    {
+        <div class="col-md-6">
+            <div class="card h-100">
+                <div class="card-body">
+                    <h5>@cat.Title</h5>
+                    <p class="small text-muted">@cat.Description</p>
+                    <InputFile OnChange="@(e => OnFile(cat.Key, e))" class="form-control mb-2" accept=".xlsx,.xls,.csv" />
+
+                    @if (results.TryGetValue(cat.Key, out var r))
+                    {
+                        @if (r.Loading)
+                        {
+                            <div class="alert alert-info py-2 mb-0">Yukleniyor: <strong>@r.FileName</strong>...</div>
+                        }
+                        else if (r.Result is { } res)
+                        {
+                            <div class="alert @(res.Success ? "alert-success" : "alert-danger") py-2 mb-0">
+                                <strong>@res.Message</strong>
+                                @if (res.Warnings is { Count: > 0 })
+                                {
+                                    <ul class="small mb-0 mt-2">
+                                        @foreach (var w in res.Warnings)
+                                        {
+                                            <li>@w</li>
+                                        }
+                                    </ul>
+                                }
+                            </div>
+                        }
+                    }
+                </div>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    private record Category(string Key, string Title, string Description);
+
+    private readonly Category[] categories = new[]
+    {
+        new Category("students",   "Ogrenciler",          "TEDU 'Ogrenci no. / Ders Kodu / Kayit drm.' formati. Mevcut kayitlari gunceller, yeni kayitlari ekler."),
+        new Category("classrooms", "Derslikler",          "BLOK/KAPASITE veya LAB/KAPASITE cift-cift sutunlu format. Cift duplicate'leri tekillestirir."),
+        new Category("curriculum", "Mufredat",            "'N. yariyil' veya 'Yariyil N' baslikli sutunlar; servis sayfalari otomatik tanir."),
+        new Category("exams",      "Sinavlar",            "Tarih / Saat / Ders Kodu / Derslik sutunlu format. Eksik derslikler uyari olarak listelenir."),
+        new Category("schedules",  "Ders Programi",       "course_code / schedule sutunlari. 'Mo 11-14, We 11-14' gibi cok oturumlu satirlari ayri kayda boler. Tum mevcut programi sifirlar."),
+    };
+
+    private Dictionary<string, ImportState> results = new();
+
+    private class ImportState
+    {
+        public string FileName { get; set; } = "";
+        public bool Loading { get; set; }
+        public ImportResult? Result { get; set; }
+    }
+
+    private async Task OnFile(string key, InputFileChangeEventArgs args)
+    {
+        var file = args.File;
+        if (file is null) return;
+
+        var state = new ImportState { FileName = file.Name, Loading = true };
+        results[key] = state;
+        StateHasChanged();
+
+        try
+        {
+            // 10MB upper limit
+            await using var ms = new MemoryStream();
+            await using (var src = file.OpenReadStream(maxAllowedSize: 10 * 1024 * 1024))
+            {
+                await src.CopyToAsync(ms);
+            }
+            ms.Position = 0;
+
+            state.Result = key switch
+            {
+                "students"   => await Importer.ImportStudentsAsync(ms),
+                "classrooms" => await Importer.ImportClassroomsAsync(ms),
+                "curriculum" => await Importer.ImportCurriculumAsync(ms),
+                "exams"      => await Importer.ImportExamsAsync(ms),
+                "schedules"  => await Importer.ImportSchedulesAsync(ms),
+                _ => new ImportResult(false, $"Bilinmeyen kategori: {key}"),
+            };
+        }
+        catch (Exception ex)
+        {
+            state.Result = new ImportResult(false, $"Hata: {ex.Message}");
+        }
+        finally
+        {
+            state.Loading = false;
+            StateHasChanged();
+        }
+    }
+}

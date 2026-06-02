@@ -1,0 +1,315 @@
+@page "/calendar"
+@rendermode InteractiveServer
+@using Microsoft.EntityFrameworkCore
+@using SinavSistemi.Web.Auth
+@using SinavSistemi.Web.Data
+@using SinavSistemi.Web.Models
+@using SinavSistemi.Web.Services
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject ExamBackupService Backup
+@inject IJSRuntime JS
+
+<PageTitle>Takvim</PageTitle>
+
+<h1 class="mb-3">Sınav Takvimi</h1>
+
+<AuthorizeView Context="auth">
+    @if (loading)
+    {
+        <p>Yükleniyor...</p>
+    }
+    else
+    {
+        <div class="card mb-3">
+            <div class="card-header d-flex align-items-center justify-content-between">
+                <button class="btn btn-sm btn-outline-secondary" @onclick="PrevMonth">&laquo;</button>
+                <div class="d-flex align-items-center gap-2">
+                    <strong>@Months[month] @year</strong>
+                    <button class="btn btn-sm btn-link p-0" @onclick="GoToday">Bugün</button>
+                </div>
+                <button class="btn btn-sm btn-outline-secondary" @onclick="NextMonth">&raquo;</button>
+            </div>
+            <div class="card-body p-0">
+                <div class="cal-grid cal-head">
+                    @foreach (var d in DayHeaders)
+                    {
+                        <div class="cal-dayname">@d</div>
+                    }
+                </div>
+                <div class="cal-grid">
+                    @foreach (var cell in CalendarDays)
+                    {
+                        var dayExams = cell.Date is not null ? examsByDate.GetValueOrDefault(cell.Date) ?? new() : new();
+                        var isToday = cell.Date == todayIso;
+                        var isSelected = cell.Date is not null && cell.Date == selectedDate;
+                        <div class="@CellClass(cell, isSelected)" @onclick="() => CellClick(cell)">
+                            <span class="@(isToday ? "cal-daynum cal-today" : "cal-daynum")">@cell.Day</span>
+                            @if (dayExams.Count > 0)
+                            {
+                                <div class="cal-exams">
+                                    @foreach (var exam in dayExams.Take(3))
+                                    {
+                                        var code = coursesById.GetValueOrDefault(exam.CourseId)?.Code ?? exam.CourseId;
+                                        var (bg, text) = ColorFor(code);
+                                        <div class="cal-exam" style="background:#@bg;color:#@text;" title="@(code) @exam.StartTime">
+                                            @exam.StartTime @(code)
+                                        </div>
+                                    }
+                                    @if (dayExams.Count > 3)
+                                    {
+                                        <div class="cal-more">+@(dayExams.Count - 3) daha</div>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+            </div>
+        </div>
+
+        @if (deptLegend.Count > 0 || hasNonEng)
+        {
+            <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+                <span class="text-muted small me-1">Bölümler:</span>
+                @foreach (var (prefix, color) in deptLegend)
+                {
+                    <span class="badge" style="background:#@color.Bg;color:#@color.Text;">@prefix</span>
+                }
+                @if (hasNonEng)
+                {
+                    <span class="badge" style="background:#@NonEng.Bg;color:#@NonEng.Text;">Diğer</span>
+                }
+            </div>
+        }
+
+        @if (selectedDate is not null)
+        {
+            var selExams = examsByDate.GetValueOrDefault(selectedDate) ?? new();
+            <div class="card">
+                <div class="card-header d-flex justify-content-between align-items-center">
+                    <strong>@FormatDateTr(selectedDate)</strong>
+                    <button class="btn btn-sm btn-outline-secondary" @onclick="() => selectedDate = null">Kapat</button>
+                </div>
+                <div class="card-body">
+                    @if (selExams.Count == 0)
+                    {
+                        <p class="text-muted mb-0">Bu tarihte planlanmış sınav yok.</p>
+                    }
+                    else
+                    {
+                        <ul class="list-group list-group-flush">
+                            @foreach (var exam in selExams)
+                            {
+                                var course = coursesById.GetValueOrDefault(exam.CourseId);
+                                var code = course?.Code ?? exam.CourseId;
+                                var (bg, text) = ColorFor(code);
+                                var rooms = string.Join(", ",
+                                    exam.Classrooms.Select(ec => classroomsById.GetValueOrDefault(ec.ClassroomId)?.Name ?? ec.ClassroomId));
+                                <li class="list-group-item d-flex justify-content-between align-items-start gap-3">
+                                    <div>
+                                        <span class="badge me-2" style="background:#@bg;color:#@text;">@(code)</span>
+                                        @if (course is not null && course.Name != code)
+                                        {
+                                            <span class="fw-semibold">@course.Name</span>
+                                        }
+                                        <div class="text-muted small mt-1">
+                                            🕐 @exam.StartTime - @exam.EndTime &nbsp;
+                                            📍 @rooms &nbsp;
+                                            👥 @studentCountByCourse.GetValueOrDefault(exam.CourseId, 0) öğrenci
+                                        </div>
+                                    </div>
+                                    @if (course is not null && DeptUtil.CanEditCourseByDept(auth.User, course.Code))
+                                    {
+                                        <button class="btn btn-sm btn-outline-danger" @onclick="() => Delete(exam)">Sil</button>
+                                    }
+                                </li>
+                            }
+                        </ul>
+                    }
+                </div>
+            </div>
+        }
+    }
+</AuthorizeView>
+
+<style>
+    .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); }
+    .cal-head { border-bottom: 1px solid #dee2e6; }
+    .cal-dayname { padding: .4rem; text-align: center; font-size: .72rem; font-weight: 700; color: #64748b; text-transform: uppercase; }
+    .cal-cell { min-height: 84px; padding: .35rem; border-right: 1px solid #f1f5f9; border-bottom: 1px solid #f1f5f9; display: flex; flex-direction: column; cursor: pointer; }
+    .cal-cell:hover { background: #eef2ff80; }
+    .cal-out { background: #f8fafc80; color: #cbd5e1; cursor: default; }
+    .cal-out:hover { background: #f8fafc80; }
+    .cal-selected { background: #eef2ff; box-shadow: inset 0 0 0 2px #818cf8; }
+    .cal-daynum { font-size: .8rem; font-weight: 600; width: 1.7rem; height: 1.7rem; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; }
+    .cal-today { background: #4f46e5; color: white; }
+    .cal-exams { margin-top: .2rem; display: flex; flex-direction: column; gap: 2px; overflow: hidden; }
+    .cal-exam { font-size: 10px; line-height: 1.2; font-weight: 600; padding: 1px 5px; border-radius: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cal-more { font-size: 10px; font-weight: 700; color: #64748b; padding: 0 4px; }
+</style>
+
+@code {
+    private static readonly string[] DayHeaders = { "Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz" };
+    private static readonly string[] Months =
+        { "Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık" };
+
+    private static readonly string[] EngineeringPrefixes = { "CMPE", "IE", "EE", "CE", "SENG", "ME" };
+    private static readonly (string Bg, string Text)[] DeptColors =
+    {
+        ("E0E7FF", "3730A3"), ("D1FAE5", "065F46"), ("FEF3C7", "92400E"), ("FFE4E6", "9F1239"),
+        ("E0F2FE", "075985"), ("F3E8FF", "6B21A8"), ("CCFBF1", "134E4A"), ("FFEDD5", "9A3412"),
+        ("FCE7F3", "9D174D"), ("CFFAFE", "155E75"), ("ECFCCB", "3F6212"), ("FAE8FF", "86198F"),
+    };
+    private static readonly (string Bg, string Text) NonEng = ("F1F5F9", "475569");
+
+    private record DayCell(int Day, bool InMonth, string? Date);
+
+    private bool loading = true;
+    private int year;
+    private int month; // 0-based
+    private string? selectedDate;
+    private string todayIso = "";
+
+    private List<Exam> exams = new();
+    private Dictionary<string, Course> coursesById = new();
+    private Dictionary<string, Classroom> classroomsById = new();
+    private Dictionary<string, int> studentCountByCourse = new();
+    private Dictionary<string, List<Exam>> examsByDate = new();
+    private Dictionary<string, (string Bg, string Text)> deptLegend = new();
+    private bool hasNonEng;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var now = DateTime.Today;
+        year = now.Year;
+        month = now.Month - 1;
+        todayIso = now.ToString("yyyy-MM-dd");
+        await Load();
+    }
+
+    private async Task Load()
+    {
+        loading = true;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        exams = await db.Exams.Include(e => e.Classrooms).ToListAsync();
+        coursesById = await db.Courses.ToDictionaryAsync(c => c.Id);
+        classroomsById = await db.Classrooms.ToDictionaryAsync(c => c.Id);
+        studentCountByCourse = await db.StudentCourses
+            .GroupBy(sc => sc.CourseId)
+            .Select(g => new { g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.Key, x => x.Count);
+
+        examsByDate = exams
+            .GroupBy(e => e.Date)
+            .ToDictionary(g => g.Key, g => g.OrderBy(e => e.StartTime).ToList());
+
+        BuildLegend();
+        loading = false;
+    }
+
+    private void BuildLegend()
+    {
+        var engInUse = new SortedSet<string>(StringComparer.Ordinal);
+        hasNonEng = false;
+        foreach (var e in exams)
+        {
+            var code = coursesById.GetValueOrDefault(e.CourseId)?.Code ?? e.CourseId;
+            var prefix = DeptUtil.GetDeptPrefix(code);
+            if (EngineeringPrefixes.Contains(prefix)) engInUse.Add(prefix);
+            else hasNonEng = true;
+        }
+        deptLegend = new();
+        var idx = 0;
+        foreach (var p in engInUse)
+        {
+            deptLegend[p] = DeptColors[idx % DeptColors.Length];
+            idx++;
+        }
+    }
+
+    private (string Bg, string Text) ColorFor(string code)
+    {
+        var prefix = DeptUtil.GetDeptPrefix(code);
+        return deptLegend.TryGetValue(prefix, out var c) ? c : NonEng;
+    }
+
+    private List<DayCell> CalendarDays
+    {
+        get
+        {
+            var cells = new List<DayCell>();
+            var first = new DateTime(year, month + 1, 1);
+            var startDow = ((int)first.DayOfWeek + 6) % 7; // Pazartesi=0
+            var daysInMonth = DateTime.DaysInMonth(year, month + 1);
+            var prevMonthLast = new DateTime(year, month + 1, 1).AddDays(-1).Day;
+
+            for (int i = startDow - 1; i >= 0; i--)
+                cells.Add(new DayCell(prevMonthLast - i, false, null));
+
+            for (int d = 1; d <= daysInMonth; d++)
+                cells.Add(new DayCell(d, true, $"{year:D4}-{month + 1:D2}-{d:D2}"));
+
+            var remaining = 42 - cells.Count;
+            for (int d = 1; d <= remaining; d++)
+                cells.Add(new DayCell(d, false, null));
+
+            return cells;
+        }
+    }
+
+    private void PrevMonth()
+    {
+        if (month == 0) { month = 11; year--; } else month--;
+    }
+
+    private void NextMonth()
+    {
+        if (month == 11) { month = 0; year++; } else month++;
+    }
+
+    private void GoToday()
+    {
+        var t = DateTime.Today;
+        year = t.Year;
+        month = t.Month - 1;
+    }
+
+    private static string CellClass(DayCell cell, bool isSelected)
+    {
+        var cls = "cal-cell";
+        if (!cell.InMonth) cls += " cal-out";
+        if (isSelected) cls += " cal-selected";
+        return cls;
+    }
+
+    private void CellClick(DayCell cell)
+    {
+        if (cell.InMonth) SelectDate(cell.Date);
+    }
+
+    private void SelectDate(string? date) => selectedDate = selectedDate == date ? null : date;
+
+    private static string FormatDateTr(string iso)
+    {
+        if (!DateTime.TryParse(iso, out var d)) return iso;
+        var culture = new System.Globalization.CultureInfo("tr-TR");
+        return d.ToString("d MMMM yyyy dddd", culture);
+    }
+
+    private async Task Delete(Exam e)
+    {
+        var course = coursesById.GetValueOrDefault(e.CourseId);
+        var ok = await JS.InvokeAsync<bool>("confirm",
+            $"'{course?.Code ?? "?"}' sınavını ({e.Date} {e.StartTime}) silmek istediğinize emin misiniz?");
+        if (!ok) return;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var existing = await db.Exams.FirstOrDefaultAsync(x => x.Id == e.Id);
+        if (existing is not null)
+        {
+            db.Exams.Remove(existing);
+            await db.SaveChangesAsync();
+            Backup.TriggerBackup("exam-delete-calendar");
+        }
+        await Load();
+    }
+}

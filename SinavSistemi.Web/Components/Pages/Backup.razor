@@ -1,0 +1,94 @@
+@page "/backup"
+@rendermode InteractiveServer
+@using SinavSistemi.Web.Services
+@inject ExamBackupService BackupSvc
+
+<PageTitle>Yedekleme</PageTitle>
+
+<h1 class="mb-3">Sinav Yedekleme</h1>
+<p class="text-muted">
+    Sinav programi renklendirilmis Excel olarak yedeklenir. Otomatik yedek her gun yerel saat
+    09:00 ve 18:00'de, ayrica gun basinda ve her sinav ekleme/silmede alinir.
+</p>
+
+<div class="card" style="max-width: 640px;">
+    <div class="card-body">
+        @if (info is { Exists: true })
+        {
+            <dl class="row mb-3">
+                <dt class="col-sm-4">Son yedek</dt>
+                <dd class="col-sm-8">@info.LastModified?.ToString("dd.MM.yyyy HH:mm:ss")</dd>
+                <dt class="col-sm-4">Boyut</dt>
+                <dd class="col-sm-8">@FormatSize(info.Size)</dd>
+            </dl>
+        }
+        else
+        {
+            <div class="alert alert-warning py-2">Henuz yedek olusturulmamis.</div>
+        }
+
+        <div class="d-flex gap-2">
+            <a class="btn btn-primary" href="/backup/exams/download" target="_blank">Yedegi Indir (.xlsx)</a>
+
+            <AuthorizeView Roles="admin">
+                <button class="btn btn-outline-secondary" @onclick="RunNow" disabled="@running">
+                    @(running ? "Olusturuluyor..." : "Simdi Yedekle")
+                </button>
+            </AuthorizeView>
+        </div>
+
+        @if (!string.IsNullOrEmpty(message))
+        {
+            <div class="alert alert-success mt-3 mb-0 py-2">@message</div>
+        }
+    </div>
+</div>
+
+@code {
+    private record FileInfoVm(bool Exists, DateTime? LastModified, long Size);
+
+    private FileInfoVm? info;
+    private bool running;
+    private string? message;
+
+    protected override void OnInitialized() => RefreshInfo();
+
+    private void RefreshInfo()
+    {
+        var path = BackupSvc.LatestPath;
+        if (File.Exists(path))
+        {
+            var fi = new FileInfo(path);
+            info = new FileInfoVm(true, fi.LastWriteTime, fi.Length);
+        }
+        else
+        {
+            info = new FileInfoVm(false, null, 0);
+        }
+    }
+
+    private async Task RunNow()
+    {
+        running = true;
+        message = null;
+        try
+        {
+            var count = await BackupSvc.GenerateBackupAsync();
+            message = $"Yedek olusturuldu: {count} sinav.";
+            RefreshInfo();
+        }
+        catch (Exception ex)
+        {
+            message = $"Hata: {ex.Message}";
+        }
+        finally
+        {
+            running = false;
+        }
+    }
+
+    private static string FormatSize(long bytes) =>
+        bytes < 1024 ? $"{bytes} B"
+        : bytes < 1024 * 1024 ? $"{bytes / 1024.0:F1} KB"
+        : $"{bytes / (1024.0 * 1024):F1} MB";
+}
