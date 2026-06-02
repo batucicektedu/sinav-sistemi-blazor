@@ -1,0 +1,20 @@
+# .NET build artifacts
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.lscache
+
+# SQLite (runtime)
+*.db
+*.db-shm
+*.db-wal
+
+# Runtime-generated backups
+SinavSistemi.Web/backups/
+
+# IDE
+.idea/
+*.swp
+.DS_Store

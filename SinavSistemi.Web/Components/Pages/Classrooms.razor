@@ -1,0 +1,192 @@
+@page "/classrooms"
+@rendermode InteractiveServer
+@using Microsoft.EntityFrameworkCore
+@using SinavSistemi.Web.Data
+@using SinavSistemi.Web.Models
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject IJSRuntime JS
+
+<PageTitle>Derslikler</PageTitle>
+
+<h1 class="mb-3">Derslikler</h1>
+
+<AuthorizeView Context="auth">
+    <div class="d-flex gap-2 mb-3 align-items-center">
+        <input class="form-control" style="max-width: 280px;" placeholder="Derslik adi ile ara..."
+               @bind="search" @bind:event="oninput" />
+        @if (IsAdmin(auth.User))
+        {
+            <button class="btn btn-primary" @onclick="StartNew">+ Yeni Derslik</button>
+        }
+        <span class="text-muted ms-auto">Toplam: @rooms.Count</span>
+    </div>
+
+    @if (showForm && IsAdmin(auth.User))
+    {
+        <div class="card mb-3">
+            <div class="card-body">
+                <h5>@(editingId is null ? "Yeni Derslik" : "Dersligi Duzenle")</h5>
+                <div class="row g-2">
+                    <div class="col-md-4">
+                        <label class="form-label">Ad</label>
+                        <input class="form-control" @bind="form.Name" />
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label">Kapasite</label>
+                        <input type="number" min="0" class="form-control" @bind="form.Capacity" />
+                    </div>
+                </div>
+                @if (!string.IsNullOrEmpty(error))
+                {
+                    <div class="alert alert-danger mt-2 mb-0 py-2">@error</div>
+                }
+                <div class="d-flex gap-2 mt-3">
+                    <button class="btn btn-success" @onclick="Save" disabled="@saving">
+                        @(saving ? "Kaydediliyor..." : "Kaydet")
+                    </button>
+                    <button class="btn btn-secondary" @onclick="Cancel">Iptal</button>
+                </div>
+            </div>
+        </div>
+    }
+
+    @if (loading)
+    {
+        <p>Yukleniyor...</p>
+    }
+    else
+    {
+        <table class="table table-striped table-hover align-middle">
+            <thead>
+                <tr>
+                    <th>Ad</th>
+                    <th>Kapasite</th>
+                    <th style="width: 160px;"></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var r in Filtered)
+                {
+                    <tr>
+                        <td><strong>@r.Name</strong></td>
+                        <td>@r.Capacity</td>
+                        <td class="text-end">
+                            @if (IsAdmin(auth.User))
+                            {
+                                <button class="btn btn-sm btn-outline-primary me-1" @onclick="() => StartEdit(r)">Duzenle</button>
+                                <button class="btn btn-sm btn-outline-danger" @onclick="() => Delete(r)">Sil</button>
+                            }
+                        </td>
+                    </tr>
+                }
+                @if (!Filtered.Any())
+                {
+                    <tr><td colspan="3" class="text-center text-muted py-3">Kayit yok.</td></tr>
+                }
+            </tbody>
+        </table>
+    }
+</AuthorizeView>
+
+@code {
+    private List<Classroom> rooms = new();
+    private bool loading = true;
+    private bool showForm;
+    private bool saving;
+    private string? editingId;
+    private string search = "";
+    private string? error;
+    private RoomForm form = new();
+
+    private IEnumerable<Classroom> Filtered =>
+        string.IsNullOrWhiteSpace(search)
+            ? rooms
+            : rooms.Where(r => r.Name.Contains(search, StringComparison.OrdinalIgnoreCase));
+
+    protected override async Task OnInitializedAsync() => await Load();
+
+    private async Task Load()
+    {
+        loading = true;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        rooms = await db.Classrooms.OrderBy(c => c.Name).ToListAsync();
+        loading = false;
+    }
+
+    private static bool IsAdmin(System.Security.Claims.ClaimsPrincipal user) =>
+        user.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value == "admin";
+
+    private void StartNew()
+    {
+        editingId = null;
+        form = new RoomForm();
+        error = null;
+        showForm = true;
+    }
+
+    private void StartEdit(Classroom r)
+    {
+        editingId = r.Id;
+        form = new RoomForm { Name = r.Name, Capacity = r.Capacity };
+        error = null;
+        showForm = true;
+    }
+
+    private void Cancel() { showForm = false; error = null; }
+
+    private async Task Save()
+    {
+        error = null;
+        var name = (form.Name ?? "").Trim();
+        if (string.IsNullOrEmpty(name)) { error = "Ad zorunlu."; return; }
+        if (form.Capacity < 0) { error = "Kapasite negatif olamaz."; return; }
+
+        saving = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+
+            var dup = await db.Classrooms.AnyAsync(c => c.Name == name && c.Id != (editingId ?? ""));
+            if (dup) { error = $"'{name}' adli derslik zaten var."; saving = false; return; }
+
+            if (editingId is null)
+            {
+                db.Classrooms.Add(new Classroom { Id = Guid.NewGuid().ToString("N"), Name = name, Capacity = form.Capacity });
+            }
+            else
+            {
+                var existing = await db.Classrooms.FirstOrDefaultAsync(c => c.Id == editingId);
+                if (existing is null) { error = "Derslik bulunamadi."; saving = false; return; }
+                existing.Name = name;
+                existing.Capacity = form.Capacity;
+            }
+            await db.SaveChangesAsync();
+            showForm = false;
+            await Load();
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private async Task Delete(Classroom r)
+    {
+        var ok = await JS.InvokeAsync<bool>("confirm", $"'{r.Name}' dersligini silmek istediginize emin misiniz?");
+        if (!ok) return;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var existing = await db.Classrooms.FirstOrDefaultAsync(c => c.Id == r.Id);
+        if (existing is not null)
+        {
+            db.Classrooms.Remove(existing);
+            await db.SaveChangesAsync();
+        }
+        await Load();
+    }
+
+    private class RoomForm
+    {
+        public string Name { get; set; } = "";
+        public int Capacity { get; set; } = 0;
+    }
+}

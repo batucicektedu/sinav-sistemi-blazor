@@ -1,0 +1,305 @@
+@page "/schedules"
+@rendermode InteractiveServer
+@using Microsoft.EntityFrameworkCore
+@using SinavSistemi.Web.Auth
+@using SinavSistemi.Web.Data
+@using SinavSistemi.Web.Models
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject IJSRuntime JS
+
+<PageTitle>Ders Programi</PageTitle>
+
+<h1 class="mb-3">Ders Programi</h1>
+
+<AuthorizeView Context="auth">
+    <div class="d-flex gap-2 mb-3 align-items-center flex-wrap">
+        <input class="form-control" style="max-width: 240px;" placeholder="Ders kodu / ad ile ara..."
+               @bind="search" @bind:event="oninput" />
+        <select class="form-select" style="max-width: 160px;" @bind="dayFilter">
+            <option value="-1">Tum gunler</option>
+            @for (int i = 0; i < 7; i++)
+            {
+                <option value="@i">@DayLabels[i]</option>
+            }
+        </select>
+        @if (CanCreate(auth.User))
+        {
+            <button class="btn btn-primary" @onclick="StartNew">+ Yeni Kayit</button>
+        }
+        <span class="text-muted ms-auto">Toplam: @rows.Count</span>
+    </div>
+
+    @if (showForm)
+    {
+        <div class="card mb-3">
+            <div class="card-body">
+                <h5>@(editingId is null ? "Yeni Program Kaydi" : "Kaydi Duzenle")</h5>
+                <div class="row g-2">
+                    <div class="col-md-2">
+                        <label class="form-label">Ders Kodu</label>
+                        <input class="form-control" @bind="form.CourseCode" />
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label">Ders Adi</label>
+                        <input class="form-control" @bind="form.CourseName" />
+                    </div>
+                    <div class="col-md-1">
+                        <label class="form-label">Sube</label>
+                        <input class="form-control" @bind="form.Section" />
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label">Hoca</label>
+                        <input class="form-control" @bind="form.Lecturer" />
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label">Derslik</label>
+                        <input class="form-control" @bind="form.Room" />
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label">Gun</label>
+                        <select class="form-select" @bind="form.DayOfWeek">
+                            @for (int i = 0; i < 7; i++)
+                            {
+                                <option value="@i">@DayLabels[i]</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label">Baslangic</label>
+                        <input type="time" class="form-control" @bind="form.StartTime" />
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label">Bitis</label>
+                        <input type="time" class="form-control" @bind="form.EndTime" />
+                    </div>
+                </div>
+                @if (!string.IsNullOrEmpty(error))
+                {
+                    <div class="alert alert-danger mt-2 mb-0 py-2">@error</div>
+                }
+                <div class="d-flex gap-2 mt-3">
+                    <button class="btn btn-success" @onclick="Save" disabled="@saving">
+                        @(saving ? "Kaydediliyor..." : "Kaydet")
+                    </button>
+                    <button class="btn btn-secondary" @onclick="Cancel">Iptal</button>
+                </div>
+            </div>
+        </div>
+    }
+
+    @if (loading)
+    {
+        <p>Yukleniyor...</p>
+    }
+    else
+    {
+        <table class="table table-striped table-hover align-middle">
+            <thead>
+                <tr>
+                    <th>Gun</th>
+                    <th>Saat</th>
+                    <th>Ders</th>
+                    <th>Sube</th>
+                    <th>Hoca</th>
+                    <th>Derslik</th>
+                    <th style="width: 160px;"></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var r in Filtered)
+                {
+                    <tr>
+                        <td>@DayLabelFor(r.DayOfWeek)</td>
+                        <td>@r.StartTime - @r.EndTime</td>
+                        <td><strong>@r.CourseCode</strong> — @r.CourseName</td>
+                        <td>@r.Section</td>
+                        <td>@r.Lecturer</td>
+                        <td>@r.Room</td>
+                        <td class="text-end">
+                            @if (DeptUtil.CanEditCourseByDept(auth.User, r.CourseCode))
+                            {
+                                <button class="btn btn-sm btn-outline-primary me-1" @onclick="() => StartEdit(r)">Duzenle</button>
+                                <button class="btn btn-sm btn-outline-danger" @onclick="() => Delete(r)">Sil</button>
+                            }
+                        </td>
+                    </tr>
+                }
+                @if (!Filtered.Any())
+                {
+                    <tr><td colspan="7" class="text-center text-muted py-3">Kayit yok.</td></tr>
+                }
+            </tbody>
+        </table>
+    }
+</AuthorizeView>
+
+@code {
+    private static readonly string[] DayLabels = { "Pazartesi", "Sali", "Carsamba", "Persembe", "Cuma", "Cumartesi", "Pazar" };
+
+    private List<CourseSchedule> rows = new();
+    private bool loading = true;
+    private bool showForm;
+    private bool saving;
+    private int? editingId;
+    private string search = "";
+    private int dayFilter = -1;
+    private string? error;
+    private ScheduleForm form = new();
+
+    private IEnumerable<CourseSchedule> Filtered
+    {
+        get
+        {
+            IEnumerable<CourseSchedule> q = rows;
+            if (dayFilter >= 0) q = q.Where(r => r.DayOfWeek == dayFilter);
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                q = q.Where(r => r.CourseCode.Contains(search, StringComparison.OrdinalIgnoreCase)
+                              || r.CourseName.Contains(search, StringComparison.OrdinalIgnoreCase)
+                              || (r.Lecturer ?? "").Contains(search, StringComparison.OrdinalIgnoreCase));
+            }
+            return q;
+        }
+    }
+
+    protected override async Task OnInitializedAsync() => await Load();
+
+    private async Task Load()
+    {
+        loading = true;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        rows = await db.CourseSchedules
+            .OrderBy(r => r.DayOfWeek).ThenBy(r => r.StartTime)
+            .ToListAsync();
+        loading = false;
+    }
+
+    private static string DayLabelFor(int day) =>
+        day >= 0 && day < DayLabels.Length ? DayLabels[day] : day.ToString();
+
+    private static bool CanCreate(System.Security.Claims.ClaimsPrincipal user)
+    {
+        var role = user.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value;
+        return role == "admin" || role == "dept_editor";
+    }
+
+    private void StartNew()
+    {
+        editingId = null;
+        form = new ScheduleForm { StartTime = new(9, 0), EndTime = new(11, 0) };
+        error = null;
+        showForm = true;
+    }
+
+    private void StartEdit(CourseSchedule r)
+    {
+        editingId = r.Id;
+        form = new ScheduleForm
+        {
+            CourseCode = r.CourseCode,
+            CourseName = r.CourseName,
+            Section = r.Section,
+            Lecturer = r.Lecturer,
+            Room = r.Room,
+            DayOfWeek = r.DayOfWeek,
+            StartTime = TimeOnly.TryParse(r.StartTime, out var s) ? s : new TimeOnly(9, 0),
+            EndTime = TimeOnly.TryParse(r.EndTime, out var e) ? e : new TimeOnly(11, 0),
+        };
+        error = null;
+        showForm = true;
+    }
+
+    private void Cancel() { showForm = false; error = null; }
+
+    private async Task Save()
+    {
+        error = null;
+        var code = (form.CourseCode ?? "").Trim();
+        var name = (form.CourseName ?? "").Trim();
+        if (string.IsNullOrEmpty(code) || string.IsNullOrEmpty(name))
+        {
+            error = "Ders kodu ve adi zorunlu."; return;
+        }
+        if (form.StartTime >= form.EndTime)
+        {
+            error = "Bitis baslangictan sonra olmali."; return;
+        }
+        if (form.DayOfWeek < 0 || form.DayOfWeek > 6)
+        {
+            error = "Gecersiz gun."; return;
+        }
+
+        saving = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var st = form.StartTime.ToString("HH:mm");
+            var et = form.EndTime.ToString("HH:mm");
+
+            if (editingId is null)
+            {
+                db.CourseSchedules.Add(new CourseSchedule
+                {
+                    CourseCode = code,
+                    CourseName = name,
+                    Section = form.Section ?? "",
+                    Lecturer = form.Lecturer ?? "",
+                    Room = form.Room ?? "",
+                    DayOfWeek = form.DayOfWeek,
+                    DayLabel = DayLabels[form.DayOfWeek],
+                    StartTime = st,
+                    EndTime = et,
+                });
+            }
+            else
+            {
+                var existing = await db.CourseSchedules.FirstOrDefaultAsync(x => x.Id == editingId);
+                if (existing is null) { error = "Kayit bulunamadi."; saving = false; return; }
+                existing.CourseCode = code;
+                existing.CourseName = name;
+                existing.Section = form.Section ?? "";
+                existing.Lecturer = form.Lecturer ?? "";
+                existing.Room = form.Room ?? "";
+                existing.DayOfWeek = form.DayOfWeek;
+                existing.DayLabel = DayLabels[form.DayOfWeek];
+                existing.StartTime = st;
+                existing.EndTime = et;
+            }
+
+            await db.SaveChangesAsync();
+            showForm = false;
+            await Load();
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private async Task Delete(CourseSchedule r)
+    {
+        var ok = await JS.InvokeAsync<bool>("confirm",
+            $"'{r.CourseCode}' programini ({DayLabelFor(r.DayOfWeek)} {r.StartTime}) silmek istediginize emin misiniz?");
+        if (!ok) return;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var existing = await db.CourseSchedules.FirstOrDefaultAsync(x => x.Id == r.Id);
+        if (existing is not null)
+        {
+            db.CourseSchedules.Remove(existing);
+            await db.SaveChangesAsync();
+        }
+        await Load();
+    }
+
+    private class ScheduleForm
+    {
+        public string CourseCode { get; set; } = "";
+        public string CourseName { get; set; } = "";
+        public string Section { get; set; } = "";
+        public string Lecturer { get; set; } = "";
+        public string Room { get; set; } = "";
+        public int DayOfWeek { get; set; } = 0;
+        public TimeOnly StartTime { get; set; } = new(9, 0);
+        public TimeOnly EndTime { get; set; } = new(11, 0);
+    }
+}

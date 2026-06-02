@@ -1,0 +1,107 @@
+@implements IDisposable
+@inject NavigationManager Nav
+
+<div class="top-row ps-3 navbar navbar-dark">
+    <div class="container-fluid">
+        <a class="navbar-brand" href="">Sınav Sistemi</a>
+    </div>
+</div>
+
+<input type="checkbox" title="Navigation menu" class="navbar-toggler" />
+
+<div class="nav-scrollable" onclick="document.querySelector('.navbar-toggler').click()">
+    <nav class="nav flex-column">
+        <div class="nav-item px-3">
+            <NavLink class="nav-link" href="" Match="NavLinkMatch.All">
+                <span class="bi bi-house-door-fill-nav-menu" aria-hidden="true"></span> Anasayfa
+            </NavLink>
+        </div>
+        <div class="nav-item px-3">
+            <NavLink class="nav-link" href="courses">
+                <span class="bi bi-list-nested-nav-menu" aria-hidden="true"></span> Dersler
+            </NavLink>
+        </div>
+        <div class="nav-item px-3">
+            <NavLink class="nav-link" href="classrooms">
+                <span class="bi bi-list-nested-nav-menu" aria-hidden="true"></span> Derslikler
+            </NavLink>
+        </div>
+        <div class="nav-item px-3">
+            <NavLink class="nav-link" href="students">
+                <span class="bi bi-list-nested-nav-menu" aria-hidden="true"></span> Öğrenciler
+            </NavLink>
+        </div>
+        <div class="nav-item px-3">
+            <NavLink class="nav-link" href="exams">
+                <span class="bi bi-list-nested-nav-menu" aria-hidden="true"></span> Sınavlar
+            </NavLink>
+        </div>
+        <div class="nav-item px-3">
+            <NavLink class="nav-link" href="calendar">
+                <span class="bi bi-list-nested-nav-menu" aria-hidden="true"></span> Takvim
+            </NavLink>
+        </div>
+        <div class="nav-item px-3">
+            <NavLink class="nav-link" href="schedules">
+                <span class="bi bi-list-nested-nav-menu" aria-hidden="true"></span> Ders Programı
+            </NavLink>
+        </div>
+
+        <AuthorizeView Roles="admin,dept_editor">
+            <div class="nav-item px-3">
+                <NavLink class="nav-link" href="curriculum">
+                    <span class="bi bi-list-nested-nav-menu" aria-hidden="true"></span> Müfredat
+                </NavLink>
+            </div>
+        </AuthorizeView>
+
+        <div class="nav-item px-3">
+            <NavLink class="nav-link" href="backup">
+                <span class="bi bi-list-nested-nav-menu" aria-hidden="true"></span> Yedekleme
+            </NavLink>
+        </div>
+
+        <AuthorizeView Roles="admin">
+            <div class="nav-item px-3">
+                <NavLink class="nav-link" href="import">
+                    <span class="bi bi-plus-square-fill-nav-menu" aria-hidden="true"></span> Excel Yükleme
+                </NavLink>
+            </div>
+            <div class="nav-item px-3">
+                <NavLink class="nav-link" href="users">
+                    <span class="bi bi-list-nested-nav-menu" aria-hidden="true"></span> Kullanıcılar
+                </NavLink>
+            </div>
+        </AuthorizeView>
+
+        <AuthorizeView>
+            <Authorized>
+                <div class="nav-user px-3 mt-auto">
+                    <div class="user-info">
+                        <strong>@context.User.Identity?.Name</strong>
+                        <small>@(context.User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value ?? "")</small>
+                    </div>
+                    <a class="btn btn-sm btn-outline-light w-100 mb-2" href="change-password">Şifre Değiştir</a>
+                    <form method="post" action="/auth/logout" data-enhance="false">
+                        <AntiforgeryToken />
+                        <button type="submit" class="btn btn-sm btn-outline-light w-100">Çıkış</button>
+                    </form>
+                </div>
+            </Authorized>
+        </AuthorizeView>
+    </nav>
+</div>
+
+@code {
+    protected override void OnInitialized()
+    {
+        Nav.LocationChanged += OnLocationChanged;
+    }
+
+    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e)
+    {
+        StateHasChanged();
+    }
+
+    public void Dispose() => Nav.LocationChanged -= OnLocationChanged;
+}

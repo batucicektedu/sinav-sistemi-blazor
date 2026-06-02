@@ -1,0 +1,283 @@
+@page "/students"
+@rendermode InteractiveServer
+@using Microsoft.EntityFrameworkCore
+@using SinavSistemi.Web.Data
+@using SinavSistemi.Web.Models
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject IJSRuntime JS
+
+<PageTitle>Ogrenciler</PageTitle>
+
+<h1 class="mb-3">Ogrenciler</h1>
+
+<AuthorizeView Context="auth">
+    <div class="d-flex gap-2 mb-3 align-items-center flex-wrap">
+        <input class="form-control" style="max-width: 280px;" placeholder="Numara veya ad ile ara..."
+               @bind="search" @bind:event="oninput" />
+        <input class="form-control" style="max-width: 220px;" placeholder="Ders kodu ile filtrele..."
+               @bind="courseFilter" @bind:event="oninput" />
+        @if (IsAdmin(auth.User))
+        {
+            <button class="btn btn-primary" @onclick="StartNew">+ Yeni Ogrenci</button>
+        }
+        <span class="text-muted ms-auto">Toplam: @students.Count</span>
+    </div>
+
+    @if (showForm && IsAdmin(auth.User))
+    {
+        <div class="card mb-3">
+            <div class="card-body">
+                <h5>@(editingId is null ? "Yeni Ogrenci" : "Ogrenciyi Duzenle")</h5>
+                <div class="row g-2">
+                    <div class="col-md-3">
+                        <label class="form-label">Numara (Id)</label>
+                        <input class="form-control" @bind="form.Id" disabled="@(editingId is not null)" />
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label">Ad Soyad</label>
+                        <input class="form-control" @bind="form.Name" />
+                    </div>
+                </div>
+                <div class="mt-3">
+                    <label class="form-label d-block">Kayitli Dersler (@form.SelectedCourseIds.Count)</label>
+                    <input class="form-control mb-2" style="max-width: 320px;"
+                           placeholder="Ders kodu ile filtrele..." @bind="courseListFilter" @bind:event="oninput" />
+                    <div class="border rounded p-2" style="max-height: 240px; overflow-y: auto;">
+                        @foreach (var c in FilteredFormCourses)
+                        {
+                            var isSelected = form.SelectedCourseIds.Contains(c.Id);
+                            <label class="d-block">
+                                <input type="checkbox" checked="@isSelected"
+                                       @onchange="(e) => ToggleCourse(c.Id, (bool)e.Value!)" />
+                                <strong>@c.Code</strong> — @c.Name
+                            </label>
+                        }
+                        @if (!FilteredFormCourses.Any())
+                        {
+                            <div class="text-muted small">Ders bulunamadi.</div>
+                        }
+                    </div>
+                </div>
+                @if (!string.IsNullOrEmpty(error))
+                {
+                    <div class="alert alert-danger mt-2 mb-0 py-2">@error</div>
+                }
+                <div class="d-flex gap-2 mt-3">
+                    <button class="btn btn-success" @onclick="Save" disabled="@saving">
+                        @(saving ? "Kaydediliyor..." : "Kaydet")
+                    </button>
+                    <button class="btn btn-secondary" @onclick="Cancel">Iptal</button>
+                </div>
+            </div>
+        </div>
+    }
+
+    @if (loading)
+    {
+        <p>Yukleniyor...</p>
+    }
+    else
+    {
+        <table class="table table-striped table-hover align-middle">
+            <thead>
+                <tr>
+                    <th>Numara</th>
+                    <th>Ad</th>
+                    <th>Ders Sayisi</th>
+                    <th style="width: 160px;"></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var s in Filtered)
+                {
+                    <tr>
+                        <td><code>@s.Id</code></td>
+                        <td>@s.Name</td>
+                        <td>@studentCourseCounts.GetValueOrDefault(s.Id, 0)</td>
+                        <td class="text-end">
+                            @if (IsAdmin(auth.User))
+                            {
+                                <button class="btn btn-sm btn-outline-primary me-1" @onclick="() => StartEdit(s)">Duzenle</button>
+                                <button class="btn btn-sm btn-outline-danger" @onclick="() => Delete(s)">Sil</button>
+                            }
+                        </td>
+                    </tr>
+                }
+                @if (!Filtered.Any())
+                {
+                    <tr><td colspan="4" class="text-center text-muted py-3">Kayit yok.</td></tr>
+                }
+            </tbody>
+        </table>
+    }
+</AuthorizeView>
+
+@code {
+    private List<Student> students = new();
+    private List<Course> allCourses = new();
+    private Dictionary<string, int> studentCourseCounts = new();
+    private Dictionary<string, HashSet<string>> studentCoursesIndex = new();
+    private bool loading = true;
+    private bool showForm;
+    private bool saving;
+    private string? editingId;
+    private string search = "";
+    private string courseFilter = "";
+    private string courseListFilter = "";
+    private string? error;
+    private StudentForm form = new();
+
+    private IEnumerable<Student> Filtered
+    {
+        get
+        {
+            IEnumerable<Student> q = students;
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                q = q.Where(s => s.Id.Contains(search, StringComparison.OrdinalIgnoreCase)
+                              || s.Name.Contains(search, StringComparison.OrdinalIgnoreCase));
+            }
+            if (!string.IsNullOrWhiteSpace(courseFilter))
+            {
+                var courseIds = allCourses
+                    .Where(c => c.Code.Contains(courseFilter, StringComparison.OrdinalIgnoreCase))
+                    .Select(c => c.Id)
+                    .ToHashSet();
+                q = q.Where(s => studentCoursesIndex.TryGetValue(s.Id, out var cs)
+                                 && cs.Any(courseIds.Contains));
+            }
+            return q;
+        }
+    }
+
+    private IEnumerable<Course> FilteredFormCourses =>
+        string.IsNullOrWhiteSpace(courseListFilter)
+            ? allCourses
+            : allCourses.Where(c => c.Code.Contains(courseListFilter, StringComparison.OrdinalIgnoreCase)
+                                 || c.Name.Contains(courseListFilter, StringComparison.OrdinalIgnoreCase));
+
+    protected override async Task OnInitializedAsync() => await Load();
+
+    private async Task Load()
+    {
+        loading = true;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        students = await db.Students.OrderBy(s => s.Id).ToListAsync();
+        allCourses = await db.Courses.OrderBy(c => c.Code).ToListAsync();
+        var enrollments = await db.StudentCourses
+            .GroupBy(sc => sc.StudentId)
+            .Select(g => new { StudentId = g.Key, CourseIds = g.Select(x => x.CourseId).ToList() })
+            .ToListAsync();
+        studentCoursesIndex = enrollments.ToDictionary(e => e.StudentId, e => e.CourseIds.ToHashSet());
+        studentCourseCounts = enrollments.ToDictionary(e => e.StudentId, e => e.CourseIds.Count);
+        loading = false;
+    }
+
+    private static bool IsAdmin(System.Security.Claims.ClaimsPrincipal user) =>
+        user.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value == "admin";
+
+    private void StartNew()
+    {
+        editingId = null;
+        form = new StudentForm();
+        error = null;
+        courseListFilter = "";
+        showForm = true;
+    }
+
+    private void StartEdit(Student s)
+    {
+        editingId = s.Id;
+        form = new StudentForm
+        {
+            Id = s.Id,
+            Name = s.Name,
+            SelectedCourseIds = studentCoursesIndex.TryGetValue(s.Id, out var cs)
+                ? new HashSet<string>(cs) : new HashSet<string>(),
+        };
+        error = null;
+        courseListFilter = "";
+        showForm = true;
+    }
+
+    private void Cancel() { showForm = false; error = null; }
+
+    private void ToggleCourse(string courseId, bool selected)
+    {
+        if (selected) form.SelectedCourseIds.Add(courseId);
+        else form.SelectedCourseIds.Remove(courseId);
+    }
+
+    private async Task Save()
+    {
+        error = null;
+        var id = (form.Id ?? "").Trim();
+        var name = (form.Name ?? "").Trim();
+        if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(name))
+        {
+            error = "Numara ve ad zorunlu.";
+            return;
+        }
+
+        saving = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+
+            if (editingId is null)
+            {
+                if (await db.Students.AnyAsync(s => s.Id == id))
+                {
+                    error = $"'{id}' numarali ogrenci zaten kayitli.";
+                    saving = false;
+                    return;
+                }
+                db.Students.Add(new Student { Id = id, Name = name });
+            }
+            else
+            {
+                var existing = await db.Students.FirstOrDefaultAsync(s => s.Id == editingId);
+                if (existing is null) { error = "Ogrenci bulunamadi."; saving = false; return; }
+                existing.Name = name;
+                // Mevcut kayitlari sil, yeni setini yaz
+                var oldLinks = db.StudentCourses.Where(sc => sc.StudentId == editingId);
+                db.StudentCourses.RemoveRange(oldLinks);
+            }
+
+            var targetId = editingId ?? id;
+            foreach (var cid in form.SelectedCourseIds.Distinct())
+            {
+                db.StudentCourses.Add(new StudentCourse { StudentId = targetId, CourseId = cid });
+            }
+
+            await db.SaveChangesAsync();
+            showForm = false;
+            await Load();
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private async Task Delete(Student s)
+    {
+        var ok = await JS.InvokeAsync<bool>("confirm", $"'{s.Id} - {s.Name}' ogrencisini silmek istediginize emin misiniz?");
+        if (!ok) return;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var existing = await db.Students.FirstOrDefaultAsync(x => x.Id == s.Id);
+        if (existing is not null)
+        {
+            db.Students.Remove(existing);
+            await db.SaveChangesAsync();
+        }
+        await Load();
+    }
+
+    private class StudentForm
+    {
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "";
+        public HashSet<string> SelectedCourseIds { get; set; } = new();
+    }
+}

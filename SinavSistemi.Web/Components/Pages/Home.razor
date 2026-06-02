@@ -1,0 +1,92 @@
+@page "/"
+@using Microsoft.EntityFrameworkCore
+@using SinavSistemi.Web.Data
+@inject IDbContextFactory<AppDbContext> DbFactory
+
+<PageTitle>Anasayfa</PageTitle>
+
+<h1 class="mb-4">Anasayfa</h1>
+
+@if (loading)
+{
+    <p>Yükleniyor...</p>
+}
+else
+{
+    <div class="row g-3">
+        <div class="col-md-3 col-sm-6">
+            <a class="card text-decoration-none stat-card" href="courses">
+                <div class="card-body">
+                    <h6 class="text-muted">Dersler</h6>
+                    <div class="stat">@counts.Courses</div>
+                </div>
+            </a>
+        </div>
+        <div class="col-md-3 col-sm-6">
+            <a class="card text-decoration-none stat-card" href="classrooms">
+                <div class="card-body">
+                    <h6 class="text-muted">Derslikler</h6>
+                    <div class="stat">@counts.Classrooms</div>
+                </div>
+            </a>
+        </div>
+        <div class="col-md-3 col-sm-6">
+            <a class="card text-decoration-none stat-card" href="students">
+                <div class="card-body">
+                    <h6 class="text-muted">Öğrenciler</h6>
+                    <div class="stat">@counts.Students</div>
+                </div>
+            </a>
+        </div>
+        <div class="col-md-3 col-sm-6">
+            <a class="card text-decoration-none stat-card" href="exams">
+                <div class="card-body">
+                    <h6 class="text-muted">Sınavlar</h6>
+                    <div class="stat">@counts.Exams</div>
+                </div>
+            </a>
+        </div>
+        <div class="col-md-3 col-sm-6">
+            <a class="card text-decoration-none stat-card" href="schedules">
+                <div class="card-body">
+                    <h6 class="text-muted">Ders Programı Satırı</h6>
+                    <div class="stat">@counts.Schedules</div>
+                </div>
+            </a>
+        </div>
+    </div>
+}
+
+<style>
+    .stat-card { color: inherit; transition: transform .1s; }
+    .stat-card:hover { transform: translateY(-2px); box-shadow: 0 2px 6px rgba(0,0,0,.08); }
+    .stat { font-size: 2rem; font-weight: 600; }
+</style>
+
+@code {
+    private bool loading = true;
+    private Counts counts = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        counts = new Counts
+        {
+            Courses = await db.Courses.CountAsync(),
+            Classrooms = await db.Classrooms.CountAsync(),
+            Students = await db.Students.CountAsync(),
+            Exams = await db.Exams.CountAsync(),
+            Schedules = await db.CourseSchedules.CountAsync(),
+        };
+        loading = false;
+    }
+
+    private class Counts
+    {
+        public int Courses { get; set; }
+        public int Classrooms { get; set; }
+        public int Students { get; set; }
+        public int Exams { get; set; }
+        public int Schedules { get; set; }
+    }
+}
